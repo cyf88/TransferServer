@@ -22,3 +22,8 @@ media-server/test
 media-server/**/*.xcodeproj
 media-server/**/*.vcxproj*
 media-server/**/*.sln
+
+# 本地部署/截图等与镜像构建无关的大文件
+deploy/
+deploy.zip
+.screenshots/

@@ -6,8 +6,16 @@ deploy/*.tar
 deploy/TransferServer
 deploy/certs/
 deploy/sdk/
+deploy-arm/run-arm/
+deploy-arm/*.tar
+deploy-arm/TransferServer-arm64
+deploy-arm/certs/
+deploy-arm/sdk/
+deploy-arm/sdk-arm64/
 deploy.zip
 TransferServer.log
+docker/vendor/*
+!docker/vendor/.gitkeep
 
 # Compiled objects & libraries
 *.o
