@@ -20,6 +20,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 /**
  * 转发配置。由外部 HTTP 接口下发，控制一次转发的完整行为：
@@ -43,8 +44,7 @@ struct TransferConfig {
     std::string transcodeFormat = "h264"; // 转码格式："h264" | "h265"
 
     // ===== 解密密钥 =====
-    std::string vkekVersion = "1.0";     // 密钥版本
-    unsigned char vkek[16] = {0};        // 解密密钥（16 字节）
+    VKEKMap vkekMap;                     // vkek version -> 16 字节 vkek
 
     // ===== 转码参数 =====
     int fps = 25;
@@ -109,6 +109,18 @@ public:
 
     /** 原始输入码流是否带签名：-1 未知，0 否，1 是（仅 SVAC 有效） */
     int inputSigned() const { return _inputSigned.load(); }
+
+    /** 码流 SES 中携带的 vkek 版本（未解密或尚未收到 SES 时为空） */
+    std::string streamVkekVersion() const { return _decryptor.streamVkekVersion(); }
+
+    /**
+     * 运行中增量更新解密密钥表（按 version 新增或覆盖）
+     * @return false 表示该路未开启解密
+     */
+    bool updateVkekMap(const VKEKMap &vkekMap);
+
+    /** 当前配置的 vkek 版本列表（线程安全，按字典序） */
+    std::vector<std::string> vkekVersions() const;
 
     /** 输出是否已连续发送失败达到阈值（由服务端后台线程据此自动停止该路） */
     bool outputFailed() const { return _outputFailed.load(); }
@@ -187,6 +199,9 @@ private:
     // ===== 验签统计 =====
     mutable std::mutex _verifyMutex;
     VerifySnapshot _verifyStats;
+
+    // ===== 解密密钥表（运行中可更新）=====
+    mutable std::mutex _vkekCfgMutex; // 保护 _cfg.vkekMap
 
     // ===== 空闲超时 =====
     std::atomic<int64_t> _lastRecvMs{0}; // 最近一次收流时间（毫秒）

@@ -13,8 +13,9 @@
  *           "decrypt": true,
  *           "transcode": true,
  *           "transcode_format": "h264",
- *           "vkek": "AQIDBAUGBwgJCgsMDQ4PEA==",
- *           "vkek_version": "1.0"
+ *           "vkek": [
+ *             {"version": "1.0", "vkek": "AQIDBAUGBwgJCgsMDQ4PEA=="}
+ *           ]
  *         }
  *   POST /transfer/save   保存接收流与解密/转码后流到文件（不对外推送）
  *   POST /transfer/stop   停止转发（可选 ?id=N 停止指定路，缺省停止全部）
@@ -44,6 +45,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 using nlohmann::json;
 
@@ -212,6 +214,52 @@ static bool hasParam(const json &p, const std::string &k)
     return p.contains(k);
 }
 
+// 解析 vkek 数组：JSON 数组 [{"version":"1.0","vkek":"<base64>"}, ...]
+// 传入字符串（query 形式）时先按 JSON 解析；至少解析出一项才返回 true
+static bool parseVkekList(const json &vIn, VKEKMap &out)
+{
+    json v = vIn;
+    if (v.is_string()) {
+        std::string s = v.get<std::string>();
+        if (s.empty()) return false;
+        try {
+            v = json::parse(s);
+        } catch (const json::parse_error &) {
+            BLOG(warning) << "invalid vkek json: " << s;
+            return false;
+        }
+    }
+    if (!v.is_array()) return false;
+
+    bool any = false;
+    for (const auto &item : v) {
+        if (!item.is_object()) {
+            BLOG(warning) << "invalid vkek item, expect object";
+            continue;
+        }
+        std::string version = getParam(item, "version");
+        std::string key     = getParam(item, "vkek");
+        if (version.empty() || key.empty()) {
+            BLOG(warning) << "invalid vkek item, missing version/vkek";
+            continue;
+        }
+        std::array<unsigned char, 16> vkek{};
+        if (!parseVkek(key, vkek.data())) continue;
+        out[version] = vkek;
+        any = true;
+    }
+    return any;
+}
+
+static void parseVkekParam(const json &p, TransferConfig &cfg)
+{
+    auto it = p.find("vkek");
+    if (it == p.end()) return;
+    if (!parseVkekList(*it, cfg.vkekMap)) {
+        BLOG(warning) << "invalid vkek, expect json array";
+    }
+}
+
 // 解析 src_protocol 与解密/转码等公共参数；失败返回非空错误信息
 static std::string parseCommonParams(const json &p, TransferConfig &cfg)
 {
@@ -241,10 +289,7 @@ static std::string parseCommonParams(const json &p, TransferConfig &cfg)
     std::string fmt = getParam(p, "transcode_format");
     if (!fmt.empty()) cfg.transcodeFormat = fmt;
 
-    std::string vkekVersion = getParam(p, "vkek_version");
-    cfg.vkekVersion = vkekVersion.empty() ? "1.0" : vkekVersion;
-    std::string vkekStr = getParam(p, "vkek");
-    if (!vkekStr.empty()) parseVkek(vkekStr, cfg.vkek);
+    parseVkekParam(p, cfg);
 
     cfg.fps     = hasParam(p, "fps") ? toInt(getParam(p, "fps"), 25) : 25;
     cfg.bitrate = hasParam(p, "bitrate") ? toInt(getParam(p, "bitrate"), 2000000) : 2000000;
@@ -411,6 +456,43 @@ int main(int argc, char *argv[])
         }
     };
 
+    // 码流 vkek 版本：未解析到 SES 时返回 null；非可打印 ASCII 时转为十六进制字符串
+    auto vkekVersionJson = [](const TransferServer *t) {
+        json v = nullptr;
+        if (!t) return v;
+        std::string ver = t->streamVkekVersion();
+        if (ver.empty()) return v;
+        bool printable = true;
+        for (unsigned char ch : ver) {
+            if (ch < 0x20 || ch > 0x7E) {
+                printable = false;
+                break;
+            }
+        }
+        if (printable) {
+            v = ver;
+        } else {
+            static const char kHex[] = "0123456789abcdef";
+            std::string hex;
+            hex.reserve(ver.size() * 2);
+            for (unsigned char ch : ver) {
+                hex.push_back(kHex[ch >> 4]);
+                hex.push_back(kHex[ch & 0x0F]);
+            }
+            v = hex;
+        }
+        return v;
+    };
+
+    // 接口传入的 vkek 版本列表（线程安全，按字典序）
+    auto vkekVersionsJson = [](const TransferServer *t) {
+        json arr = json::array();
+        if (t) {
+            for (const auto &ver : t->vkekVersions()) arr.push_back(ver);
+        }
+        return arr;
+    };
+
     auto onStatus = [&](const httplib::Request &req, httplib::Response &res) {
         BLOG(info) << "[HTTP] " << req.method << " " << req.path;
         bool hasId = req.has_param("id");
@@ -426,7 +508,10 @@ int main(int argc, char *argv[])
                 return;
             }
             bool running = it->second && it->second->isRunning();
-            reply(res, 200, {{"ok", true}, {"status", running ? "running" : "stopped"}});
+            reply(res, 200, {{"ok", true},
+                             {"status", running ? "running" : "stopped"},
+                             {"vkek_versions", vkekVersionsJson(it->second.get())},
+                             {"stream_vkek_version", vkekVersionJson(it->second.get())}});
         } else {
             json arr = json::array();
             for (const auto &kv : transfers) {
@@ -434,6 +519,8 @@ int main(int argc, char *argv[])
                     {"id", kv.first},
                     {"status", (kv.second && kv.second->isRunning()) ? "running" : "stopped"},
                     {"recv_port", kv.second ? kv.second->getRecvPort() : 0},
+                    {"vkek_versions", vkekVersionsJson(kv.second.get())},
+                    {"stream_vkek_version", vkekVersionJson(kv.second.get())},
                 });
             }
             reply(res, 200, {{"ok", true}, {"count", transfers.size()}, {"transfers", arr}});
@@ -459,6 +546,8 @@ int main(int argc, char *argv[])
                 {"input_format", inputFormatString(t->inputCodecid())},
                 {"encrypted", encrypted},
                 {"signed", signedFlag},
+                {"vkek_versions", vkekVersionsJson(t)},
+                {"stream_vkek_version", vkekVersionJson(t)},
                 {"decrypt", c.decrypt},
                 {"protocol", c.protocol == Protocol::TCP ? "tcp" : "udp"},
                 {"recv_ip", c.recvIp},
@@ -519,6 +608,92 @@ int main(int argc, char *argv[])
             });
         }
         reply(res, 200, {{"ok", true}, {"count", arr.size()}, {"transfers", arr}});
+    };
+
+    // 运行中更新解密密钥：POST /transfer/vkek?id=N，vkek 数组同 /transfer/start
+    // 运行中更新解密密钥：POST /transfer/vkek
+    //   - 传 channel_id：更新所有拉取该通道的运行中路
+    //   - 传 id：仅更新指定路（兼容按内部 id 调用）
+    auto onVkek = [&](const httplib::Request &req, httplib::Response &res) {
+        BLOG(info) << "[HTTP] " << req.method << " " << req.path;
+        json p = collectParams(req);
+
+        std::string idStr   = getParam(p, "id");
+        std::string channel = getParam(p, "channel_id");
+        if (channel.empty()) channel = getParam(p, "channelId");
+        if (idStr.empty() && channel.empty()) {
+            reply(res, 400, {{"ok", false}, {"error", "missing id/channel_id"}});
+            return;
+        }
+
+        VKEKMap vkekMap;
+        auto vkekIt = p.find("vkek");
+        if (vkekIt == p.end() || !parseVkekList(*vkekIt, vkekMap)) {
+            reply(res, 400, {{"ok", false}, {"error", "invalid vkek"}});
+            return;
+        }
+
+        bool hasId   = !idStr.empty();
+        uint32_t id  = hasId ? static_cast<uint32_t>(strtoul(idStr.c_str(), nullptr, 0)) : 0;
+
+        std::lock_guard<std::mutex> lk(transfersMutex);
+
+        // 收集目标路
+        std::vector<std::pair<uint32_t, TransferServer *>> targets;
+        if (hasId) {
+            auto it = transfers.find(id);
+            if (it == transfers.end()) {
+                reply(res, 404, {{"ok", false}, {"error", "transfer not found"}});
+                return;
+            }
+            if (!it->second || !it->second->isRunning()) {
+                reply(res, 400, {{"ok", false}, {"error", "transfer not running"}});
+                return;
+            }
+            targets.emplace_back(id, it->second.get());
+        } else {
+            // 按通道匹配所有运行中的路（外部只知道通道 ID）
+            for (const auto &kv : transfers) {
+                TransferServer *t = kv.second.get();
+                if (!t || !t->isRunning()) continue;
+                if (t->config().channelId == channel) targets.emplace_back(kv.first, t);
+            }
+            if (targets.empty()) {
+                reply(res, 404, {{"ok", false},
+                                 {"error", "no running transfer for channel_id"},
+                                 {"channel_id", channel}});
+                return;
+            }
+        }
+
+        json arr = json::array();
+        std::string ids;
+        for (const auto &item : targets) {
+            TransferServer *t = item.second;
+            if (!t->updateVkekMap(vkekMap)) continue; // 未开启解密的路跳过
+            arr.push_back({
+                {"id", item.first},
+                {"vkek_versions", vkekVersionsJson(t)},
+            });
+            if (!ids.empty()) ids += ",";
+            ids += std::to_string(item.first);
+        }
+
+        if (arr.empty()) {
+            reply(res, 400, {{"ok", false},
+                             {"error", "decrypt not enabled for this transfer"},
+                             {"channel_id", channel}});
+            return;
+        }
+
+        BLOG(info) << "[HTTP] vkek updated, channel_id=" << channel << ", ids=" << ids;
+        json body = {{"ok", true}, {"count", arr.size()}, {"transfers", arr}};
+        if (!channel.empty()) body["channel_id"] = channel;
+        if (hasId) {
+            body["id"] = id;
+            body["vkek_versions"] = arr[0]["vkek_versions"];
+        }
+        reply(res, 200, body);
     };
 
     auto onCerts = [&](const httplib::Request &req, httplib::Response &res) {
@@ -589,6 +764,8 @@ int main(int argc, char *argv[])
     svr.Get("/transfer/status", onStatus);
     svr.Get("/transfer/transcode", onTranscode);
     svr.Get("/transfer/verify", onVerify);
+    svr.Get("/transfer/vkek", onVkek);
+    svr.Post("/transfer/vkek", onVkek);
     svr.Get("/transfer/certs", onCerts);
 
     // 后台巡检（每秒）：

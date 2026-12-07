@@ -1,10 +1,12 @@
 #pragma once
 
 #include "svac.h"
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -19,10 +21,8 @@ typedef enum {
     DECRYPT_STATUS_ERROR = 1,
 } DecryptStatus;
 
-typedef struct {
-    std::string vkek_version;
-    unsigned char vkek[16];
-} VKEKInfo;
+/** vkek 映射表：vkek version -> 16 字节 vkek */
+using VKEKMap = std::map<std::string, std::array<unsigned char, 16>>;
 
 /**
  * 流信息结构体
@@ -33,7 +33,7 @@ typedef struct {
 typedef struct {
     std::string stream_id;
     std::string stream_vkek_version;
-    VKEKInfo vkek_info;
+    VKEKMap vkek_map;
     bool encrypt_flag         = false;
     bool authentication_flag  = false;
     bool is_key_frame = false;
@@ -88,10 +88,16 @@ public:
     void setFrameCallback(FrameCallback callback);
 
     /**
-     * 设置密钥信息
-     * @param vkekInfo VKEK信息
+     * 设置密钥映射表
+     * @param vkekMap vkek version -> 16 字节 vkek
      */
-    void setVkekInfo(const VKEKInfo &vkekInfo);
+    void setVkekMap(const VKEKMap &vkekMap);
+
+    /**
+     * 增量更新密钥映射表（运行中可用）：按 version 新增或覆盖
+     * @param vkekMap 待更新的 vkek 映射
+     */
+    void updateVkekMap(const VKEKMap &vkekMap);
 
 
     /**
@@ -110,6 +116,9 @@ public:
 
     /** 原始码流是否带签名（NALU 头 authentication_idc == 1 或存在 AUTH NALU） */
     bool streamSigned() const { return _decryptContext.authentication_flag; }
+
+    /** 码流 SES 中携带的 vkek 版本（尚未解析到 SES 时为空，线程安全） */
+    std::string streamVkekVersion() const;
 
 private:
     /**
@@ -141,6 +150,11 @@ private:
     svac_stream_t *_hSvac;
     DecryptContext _decryptContext;
     bool _naluSeen = false;
+
+    mutable std::mutex _vkekMutex;     // 保护 _streamVkekVersion
+    std::string _streamVkekVersion;    // 从码流 SES 解析出的 vkek 版本
+    bool _vkekMissingLogged = false;   // 是否已记录过“无匹配密钥”日志（避免每个 SES 重复打印）
+    mutable std::mutex _vkekMapMutex;  // 保护 _decryptContext.vkek_map
 
 
 };

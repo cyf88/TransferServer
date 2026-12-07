@@ -56,8 +56,7 @@ GET  /transfer/start
 | `decrypt` | bool | 否 | `false` | 是否解密（仅 SVAC 视频） |
 | `transcode` | bool | 否 | `false` | 是否转码（SVAC → H.264/H.265） |
 | `transcode_format` | string | 否 | `h264` | 转码输出格式：`h264` / `h265` |
-| `vkek` | string | 否 | - | 解密密钥：16 字节密钥的 base64 编码（24 字符，以 `==` 结尾） |
-| `vkek_version` | string | 否 | `1.0` | 密钥版本 |
+| `vkek` | array | 否 | - | 解密密钥列表：`[{"version":"1.0","vkek":"<base64>"}]`。`version` 为 vkek 版本，`vkek` 为 16 字节密钥的 base64 编码（24 字符，以 `==` 结尾）；解密时按码流 SES 中的 vkek version 匹配对应密钥 |
 | `fps` | int | 否 | `25` | 转码帧率 |
 | `bitrate` | int | 否 | `2000000` | 转码码率（bps） |
 | `ssrc` | uint | 否 | `0x12345678` | 输出 RTP SSRC |
@@ -83,8 +82,9 @@ curl -X POST http://127.0.0.1:8080/transfer/start \
         "decrypt": true,
         "transcode": true,
         "transcode_format": "h264",
-        "vkek": "AQIDBAUGBwgJCgsMDQ4PEA==",
-        "vkek_version": "1.0",
+        "vkek": [
+          {"version": "1.0", "vkek": "AQIDBAUGBwgJCgsMDQ4PEA=="}
+        ],
         "fps": 25,
         "bitrate": 2000000,
         "ssrc": "0x12345678",
@@ -189,8 +189,8 @@ curl "http://127.0.0.1:8080/transfer/status?id=1"
   "ok": true,
   "count": 2,
   "transfers": [
-    {"id": 1, "status": "running", "recv_port": 5000},
-    {"id": 2, "status": "stopped", "recv_port": 5001}
+    {"id": 1, "status": "running", "recv_port": 5000, "vkek_versions": ["1.0"], "stream_vkek_version": "1.0"},
+    {"id": 2, "status": "stopped", "recv_port": 5001, "vkek_versions": [], "stream_vkek_version": null}
   ]
 }
 ```
@@ -198,8 +198,15 @@ curl "http://127.0.0.1:8080/transfer/status?id=1"
 - 带 `id`（返回单路）：
 
 ```json
-{"ok": true, "status": "running"}
+{"ok": true, "status": "running", "vkek_versions": ["1.0"], "stream_vkek_version": "1.0"}
 ```
+
+| 字段 | 说明 |
+|------|------|
+| `status` | `running` / `stopped` |
+| `recv_port` | 实际收流端口（仅不带 `id` 时返回） |
+| `vkek_versions` | 接口传入的 vkek 版本列表（即 `vkek` 参数中各项的 `version`，按字典序） |
+| `stream_vkek_version` | 从码流 SES 中解析出的 vkek 版本；仅 `decrypt=true` 且已收到 SES 时有值，否则为 `null`；非可打印 ASCII 时以十六进制字符串返回 |
 
 - 指定 id 不存在（HTTP 404）：
 
@@ -236,6 +243,8 @@ curl http://127.0.0.1:8080/transfer/transcode
       "input_format": "svac",
       "encrypted": true,
       "signed": true,
+      "vkek_versions": ["1.0"],
+      "stream_vkek_version": "1.0",
       "decrypt": true,
       "protocol": "tcp",
       "recv_ip": "127.0.0.1",
@@ -259,6 +268,8 @@ curl http://127.0.0.1:8080/transfer/transcode
 | `input_format` | 实际输入编码：`svac` / `h264` / `h265` / `unknown` |
 | `encrypted` | 原始码流是否加密：`true` / `false`；非 SVAC 或尚未解析出 NALU 时为 `null` |
 | `signed` | 原始码流是否带签名：`true` / `false`；非 SVAC 或尚未解析出 NALU 时为 `null` |
+| `vkek_versions` | 接口传入的 vkek 版本列表（即 `vkek` 参数中各项的 `version`，按字典序） |
+| `stream_vkek_version` | 从码流 SES 中解析出的 vkek 版本；仅 `decrypt=true` 且已收到 SES 时有值，否则为 `null`；非可打印 ASCII 时以十六进制字符串返回 |
 | `decrypt` | 是否开启解密 |
 | `protocol` | 输入传输协议（`tcp` / `udp`） |
 | `recv_ip` / `recv_port` | 输入监听地址与实际收流端口 |
@@ -289,8 +300,7 @@ GET  /transfer/save
 | `decrypt` | bool | 否 | `false` | 是否解密（仅 SVAC 视频） |
 | `transcode` | bool | 否 | `false` | 是否转码（SVAC → H.264/H.265） |
 | `transcode_format` | string | 否 | `h264` | 转码输出格式：`h264` / `h265` |
-| `vkek` | string | 否 | - | 解密密钥（同 `/transfer/start`） |
-| `vkek_version` | string | 否 | `1.0` | 密钥版本 |
+| `vkek` | array | 否 | - | 解密密钥列表（格式同 `/transfer/start`） |
 | `fps` / `bitrate` | int | 否 | 同 `/transfer/start` | 转码参数 |
 | `verify` | bool | 否 | `false` | 是否软验签（GB/T 35114） |
 | `channel_id` | string | 否 | - | 通道 ID（用于记录/日志） |
@@ -310,8 +320,9 @@ curl -X POST http://127.0.0.1:8080/transfer/save \
         "decrypt": true,
         "transcode": true,
         "transcode_format": "h264",
-        "vkek": "AQIDBAUGBwgJCgsMDQ4PEA==",
-        "vkek_version": "1.0",
+        "vkek": [
+          {"version": "1.0", "vkek": "AQIDBAUGBwgJCgsMDQ4PEA=="}
+        ],
         "fps": 25,
         "bitrate": 2000000,
         "verify": true,
@@ -431,6 +442,68 @@ curl http://127.0.0.1:8080/transfer/certs
 ```json
 {"ok": true, "count": 2, "certs": ["13100000001181000223", "13100000001182000223"]}
 ```
+
+---
+
+## 8. 更新解密密钥（vkek）
+
+```
+POST /transfer/vkek
+GET  /transfer/vkek
+```
+
+源端 vkek 轮换时，可在转发**运行中**增量下发新密钥：按 `version` 新增或覆盖，未传入的版本保持不变；后续码流 SES 中出现对应 vkek version 时即时生效。
+
+外部系统通常只知道**通道 ID**（`channel_id`），不知道服务端返回的转发 `id`。传 `channel_id` 时，服务端会按通道匹配并更新**所有正在拉取该通道的路**；也兼容直接传内部 `id` 只更新指定路。
+
+### 请求参数
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|:----:|------|
+| `channel_id` | string | 否 | 通道 ID；更新所有该通道的运行中路（与 `id` 至少提供一个） |
+| `id` | uint | 否 | 内部转发路 id；仅更新指定路（与 `channel_id` 至少提供一个，同时提供时以 `id` 为准） |
+| `vkek` | array | 是 | 密钥列表，格式同 `/transfer/start` |
+
+### 请求示例
+
+按通道 ID 更新（推荐，更新该通道所有运行中路）：
+
+```bash
+curl -X POST "http://127.0.0.1:8080/transfer/vkek?channel_id=13100000001182000223" \
+  -H "Content-Type: application/json" \
+  -d '{"vkek":[{"version":"2.0","vkek":"AQIDBAUGBwgJCgsMDQ4PEA=="}]}'
+```
+
+按内部 id 更新：
+
+```bash
+curl -X POST "http://127.0.0.1:8080/transfer/vkek?id=1" \
+  -H "Content-Type: application/json" \
+  -d '{"vkek":[{"version":"2.0","vkek":"AQIDBAUGBwgJCgsMDQ4PEA=="}]}'
+```
+
+### 响应
+
+```json
+{
+  "ok": true,
+  "channel_id": "13100000001182000223",
+  "count": 2,
+  "transfers": [
+    {"id": 1, "vkek_versions": ["1.0", "2.0"]},
+    {"id": 3, "vkek_versions": ["1.0", "2.0"]}
+  ]
+}
+```
+
+| 字段 | 说明 |
+|------|------|
+| `channel_id` | 请求携带的通道 ID（按 `id` 调用时不返回） |
+| `id` / `vkek_versions` | 按 `id` 调用时额外返回该路 id 与更新后的版本列表 |
+| `count` | 实际更新的路数 |
+| `transfers` | 每条被更新路的 `id` 与更新后的全部 vkek 版本 |
+
+> 错误：`id` 与 `channel_id` 都缺失或 `vkek` 非法返回 `400`（`missing id/channel_id` / `invalid vkek`）；`id` 不存在或通道下没有运行中的路返回 `404`；匹配到的路都未开启解密返回 `400`（`decrypt not enabled for this transfer`）。
 
 ---
 

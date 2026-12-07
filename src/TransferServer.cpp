@@ -156,12 +156,13 @@ bool TransferServer::start(const TransferConfig &cfg)
 
     // ===== 第二步：按需初始化解密器 =====
     if (_cfg.decrypt) {
-        VKEKInfo vkekInfo;
-        vkekInfo.vkek_version = _cfg.vkekVersion;
-        memset(vkekInfo.vkek, 0, sizeof(vkekInfo.vkek));
-        memcpy(vkekInfo.vkek, _cfg.vkek, sizeof(vkekInfo.vkek));
-        _decryptor.setVkekInfo(vkekInfo);
-        BLOG(info) << "[TransferServer] decrypt enabled, vkek_version=" << _cfg.vkekVersion;
+        _decryptor.setVkekMap(_cfg.vkekMap);
+        std::string versions;
+        for (const auto &kv : _cfg.vkekMap) {
+            if (!versions.empty()) versions += ",";
+            versions += kv.first;
+        }
+        BLOG(info) << "[TransferServer] decrypt enabled, vkek_versions=" << (versions.empty() ? "(none)" : versions);
     }
 
     // ===== 第三步：创建发送器（saveToFile 模式不对外推送，跳过）=====
@@ -259,6 +260,36 @@ void TransferServer::stop()
     closeSaveFiles();
     if (wasRunning)
         BLOG(info) << "[TransferServer] stopped";
+}
+
+bool TransferServer::updateVkekMap(const VKEKMap &vkekMap)
+{
+    if (!_cfg.decrypt) return false;
+
+    {
+        std::lock_guard<std::mutex> lk(_vkekCfgMutex);
+        for (const auto &kv : vkekMap) {
+            _cfg.vkekMap[kv.first] = kv.second;
+        }
+    }
+    _decryptor.updateVkekMap(vkekMap);
+
+    std::string versions;
+    for (const auto &kv : vkekMap) {
+        if (!versions.empty()) versions += ",";
+        versions += kv.first;
+    }
+    BLOG(info) << "[TransferServer] vkek updated, updated_versions=" << versions;
+    return true;
+}
+
+std::vector<std::string> TransferServer::vkekVersions() const
+{
+    std::lock_guard<std::mutex> lk(_vkekCfgMutex);
+    std::vector<std::string> versions;
+    versions.reserve(_cfg.vkekMap.size());
+    for (const auto &kv : _cfg.vkekMap) versions.push_back(kv.first);
+    return versions;
 }
 
 bool TransferServer::sendOut(const uint8_t *data, size_t len, EPSI_STREAM_TYPE streamType, bool keyFrame)

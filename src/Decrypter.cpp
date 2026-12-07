@@ -58,10 +58,24 @@ void Decrypter::setFrameCallback(FrameCallback callback)
     _frameCallback = callback;
 }
 
-void Decrypter::setVkekInfo(const VKEKInfo &vkekInfo)
+void Decrypter::setVkekMap(const VKEKMap &vkekMap)
 {
+    std::lock_guard<std::mutex> lk(_vkekMapMutex);
+    _decryptContext.vkek_map = vkekMap;
+}
 
-    _decryptContext.vkek_info = vkekInfo;
+void Decrypter::updateVkekMap(const VKEKMap &vkekMap)
+{
+    std::lock_guard<std::mutex> lk(_vkekMapMutex);
+    for (const auto &kv : vkekMap) {
+        _decryptContext.vkek_map[kv.first] = kv.second;
+    }
+}
+
+std::string Decrypter::streamVkekVersion() const
+{
+    std::lock_guard<std::mutex> lk(_vkekMutex);
+    return _streamVkekVersion;
 }
 
 void Decrypter::processSes(svac_stream_t *hSvac, DecryptContext &context)
@@ -71,19 +85,38 @@ void Decrypter::processSes(svac_stream_t *hSvac, DecryptContext &context)
     memcpy(context.evek, hSvac->ses->evek, hSvac->ses->evek_length_minus1 + 1);
     context.evek_len            = hSvac->ses->evek_length_minus1 + 1;
     context.stream_vkek_version = std::string(reinterpret_cast<const char *>(hSvac->ses->vkek_version), hSvac->ses->vkek_version_length_minus1 + 1);
-
-    if (context.stream_vkek_version != context.vkek_info.vkek_version) {
-        //TODO 码流vkek version 和设置的vkek 不一致
-        // BLOG(error) << "Decrypter::processSes: stream_vkek_version != vkek_version, stream_vkek_version=" << context.stream_vkek_version
-        //             << ", vkek_version=" << context.vkek_info.vkek_version;
+    {
+        std::lock_guard<std::mutex> lk(_vkekMutex);
+        _streamVkekVersion = context.stream_vkek_version;
     }
-
-    // evek 解密[vkek]-> vek
-    //BLOG(debug) << "Decrypter::processSes: vkek_info.vkek_version=" << context.vkek_info.vkek_version;
-    SMCryptor::sm4Ecb((unsigned char *)context.vkek_info.vkek, context.evek, context.vek, false);
 
     // 获取码流中的camera_id 即 stream_id
     _decryptContext.stream_id = std::string(reinterpret_cast<const char *>(_hSvac->ses->camera_id), sizeof(_hSvac->ses->camera_id));
+
+    // 按码流 SES 中的 vkek version 查找对应密钥（拷贝后再解密，避免持锁）
+    unsigned char vkek[16] = {0};
+    bool found = false;
+    size_t configuredCount = 0;
+    {
+        std::lock_guard<std::mutex> lk(_vkekMapMutex);
+        configuredCount = context.vkek_map.size();
+        auto it = context.vkek_map.find(context.stream_vkek_version);
+        if (it != context.vkek_map.end()) {
+            memcpy(vkek, it->second.data(), sizeof(vkek));
+            found = true;
+        }
+    }
+    if (!found) {
+        if (!_vkekMissingLogged) {
+            BLOG(warning) << "Decrypter::processSes: no vkek for stream_vkek_version=" << context.stream_vkek_version
+                          << ", configured_count=" << configuredCount;
+            _vkekMissingLogged = true;
+        }
+    } else {
+        _vkekMissingLogged = false;
+        // evek 解密[vkek]-> vek
+        SMCryptor::sm4Ecb(vkek, context.evek, context.vek, false);
+    }
 }
 
 void Decrypter::decryptNalu(DecryptContext &context, const svac_nalu_t &nalu)
