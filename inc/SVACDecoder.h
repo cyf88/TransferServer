@@ -2,6 +2,7 @@
 #define SVACDECODER_H
 
 #include "ZxSvacDecLib.h"
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -68,7 +69,9 @@ private:
 
     void *_svacInst;
 
-    
+    // 解码失败日志节流：距上次打印超过 4 秒才再打印
+    int64_t _lastDecodeFailLogMs = 0;
+
     void unloadLibrary();
 
     bool openDecodeHandle(const char *input, size_t inputSize, VideoDecodeCtx *vdCtx);

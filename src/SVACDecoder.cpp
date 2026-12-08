@@ -5,6 +5,7 @@
 #include <fstream>
 #include <sstream>
 #include <iomanip>
+#include <chrono>
 
 
 
@@ -315,11 +316,19 @@ void SVACDecoder::decodeFrame(
     } else {
         // ret < 0（如 -65532 POC 不连续 / -65504 图像解码错）：
         // 对齐 triplayer——只要解码器给出了有效宽高，仍输出该帧，避免丢帧导致卡顿。
-        if (dec_out.nWidth > 0 && dec_out.nHeight > 0) {
-            BLOG(info) << "ZXSVACDec_Decode failed Error code: " << ret << " width: " << dec_out.nWidth << " height: " << dec_out.nHeight;
-            width  = dec_out.nWidth;
-            height = dec_out.nHeight;
-            int pixelCount = dec_out.nWidth * dec_out.nHeight;
+        // 使用 open 时 PrefetchParam 得到的宽高，保证解码失败也能输出 YUV。
+        // 空域 SVC 时 m_buf 是基本层缓冲，小于 m_param.width*height，直接按增强层尺寸拷贝会越界，故跳过。
+        if (!m_param.spatial_svc_flag && m_param.width > 0 && m_param.height > 0) {
+            int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now().time_since_epoch())
+                                .count();
+            if (nowMs - _lastDecodeFailLogMs >= 4000) {
+                _lastDecodeFailLogMs = nowMs;
+                BLOG(info) << "ZXSVACDec_Decode failed Error code: " << ret << " width: " << m_param.width << " height: " << m_param.height;
+            }
+            width  = m_param.width;
+            height = m_param.height;
+            int pixelCount = width * height;
             memcpy(output, dec_out.pY, pixelCount);
             memcpy(output + pixelCount, dec_out.pU, pixelCount / 4);
             memcpy(output + pixelCount + pixelCount / 4, dec_out.pV, pixelCount / 4);
