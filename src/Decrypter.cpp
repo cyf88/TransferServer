@@ -21,6 +21,7 @@ Decrypter::Decrypter()
 
         nalu.buf_size = 0;
         nalu.buf      = (uint8_t *)malloc(DEFAULT_NALU_BUF_SIZE); // 分配内存
+        nalu.buf_capacity = nalu.buf ? DEFAULT_NALU_BUF_SIZE : 0;
         if (nalu.buf) {
             memset(nalu.buf, 0, DEFAULT_NALU_BUF_SIZE); // 内存清零，防止脏数据
         }

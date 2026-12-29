@@ -43,6 +43,7 @@ typedef struct {
     int sizeof_parsed;
     uint8_t *buf;
     size_t buf_size;
+    size_t buf_capacity; // buf 实际分配容量，用于复用缓冲避免重复 malloc
 
     // uint8_t* rbsp_buf;
     // int rbsp_size;

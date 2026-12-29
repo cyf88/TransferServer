@@ -86,32 +86,8 @@ target_compile_definitions(${PROJECT_NAME}
     MPEG_KEDA_H265_FROM_H264
 )
 
-# 第三方依赖（FFmpeg / x264 / x265 / GmSSL / zlib）安装前缀
-# x86_64 编译默认 /usr/local；ARM 交叉编译由 toolchains/toolchain-arm64.cmake
-# 通过 DEPS_PREFIX=/opt/arm64 指定
-if(NOT DEFINED DEPS_PREFIX)
-    set(DEPS_PREFIX /usr/local)
-endif()
-set(DEPS_LIB_DIR ${DEPS_PREFIX}/lib)
-message(STATUS "DEPS_PREFIX: ${DEPS_PREFIX}")
-
-target_include_directories(${PROJECT_NAME} PRIVATE ${DEPS_PREFIX}/include)
-target_link_directories(${PROJECT_NAME} PRIVATE ${DEPS_LIB_DIR})
-
 # 依赖库：FFmpeg 编解码、x264/x265、国密 OpenSSL(libcrypto)
-# 静态库显式写全名，避免误链同目录下的动态库
-#
-# 银河麒麟 V10 的 glibc 为 2.28，而 Ubuntu 20.04 交叉 sysroot 的 libm 中
-# exp/log/pow 等数学函数带有 GLIBC_2.29 版本，直接动态链接会导致目标机无法启动。
-# ARM 交叉编译时改为静态链接 libm 与 zlib，消除 GLIBC_2.29 符号和动态库依赖。
-if(CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
-    set(MATH_LIB ${CMAKE_FIND_ROOT_PATH}/lib/libm.a)
-    set(ZLIB_LIB ${DEPS_LIB_DIR}/libz.a)
-else()
-    set(MATH_LIB m)
-    set(ZLIB_LIB z)
-endif()
-
+# 依赖库路径按部署环境调整（此处沿用 SVACTransfer2 的链接方式）
 target_link_libraries(${PROJECT_NAME}
     libavformat.a
     libavcodec.a
@@ -121,12 +97,17 @@ target_link_libraries(${PROJECT_NAME}
     libx265.a
     libswresample.a
     libcrypto.a
-    pthread
+    libpthread.so
     rt
-    dl
-    ${ZLIB_LIB}
-    ${MATH_LIB}
+    libdl.so
+    libz.so
     ${CMAKE_THREAD_LIBS_INIT}
 )
+
+# ARM 交叉编译：Ubuntu 20.04 sysroot 的 libm.so 中 exp/log/pow 等带 GLIBC_2.29 版本符号，
+# 而目标机银河麒麟 V10 是 glibc 2.28，动态链接会导致无法启动，改为静态链接 sysroot 的 libm.a
+if(CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
+    target_link_libraries(${PROJECT_NAME} ${CMAKE_FIND_ROOT_PATH}/lib/libm.a)
+endif()
 
 install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION bin)

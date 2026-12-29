@@ -10,6 +10,8 @@
 #include <string>
 #include "logger.h"
 
+static const size_t NALU_WARN_SIZE = 3 * 1024 * 1024; // 单个 NALU 超过 3M 时打印告警日志
+
 static std::string charArrayToHex(const char *charArray, int length) {
     std::stringstream ss;
 
@@ -80,20 +82,45 @@ void NaluSpliter::copyNaluToCache(std::vector<svac_nalu_t> &vNal, size_t splitIn
     }
 
     svac_nalu_t &cacheNalu = vNal[splitIndex];
-    memset(&cacheNalu, 0, sizeof(svac_nalu_t));
 
-    if (!cacheNalu.buf) {
-        cacheNalu.buf = (uint8_t*)malloc(naluLength);
-        cacheNalu.buf_size = naluLength;
+    if (naluLength > NALU_WARN_SIZE) {
+        BLOG(warning) << "NaluSpliter::copyNaluToCache: naluLength=" << naluLength
+                      << " exceeds 3M (splitIndex=" << splitIndex << ")";
     }
+
+    // 复用已分配的缓冲区：首次分配，容量不够时才扩容
+    if (!cacheNalu.buf) {
+        cacheNalu.buf = static_cast<uint8_t *>(malloc(naluLength));
+        if (!cacheNalu.buf) {
+            cacheNalu.buf_size = 0;
+            BLOG(error) << "NaluSpliter::copyNaluToCache: alloc failed, size=" << naluLength;
+            return;
+        }
+        cacheNalu.buf_capacity = naluLength;
+    } else if (cacheNalu.buf_capacity < naluLength) {
+        uint8_t *newBuf = static_cast<uint8_t *>(realloc(cacheNalu.buf, naluLength));
+        if (!newBuf) {
+            cacheNalu.buf_size = 0;
+            BLOG(error) << "NaluSpliter::copyNaluToCache: realloc failed, size=" << naluLength;
+            return;
+        }
+        cacheNalu.buf          = newBuf;
+        cacheNalu.buf_capacity = naluLength;
+    }
+
+    cacheNalu.buf_size = 0;
 
     // 放入vector的是脱壳后的数据,将数据拷贝到 vNal 队列中
     int nal_size  = static_cast<int>(naluLength);
    // BLOG(info) << "copyNaluToCache: nal_size=" << nal_size;
-    int rbsp_size = static_cast<int>(cacheNalu.buf_size);
+    int rbsp_size = static_cast<int>(cacheNalu.buf_capacity);
 
     //拷贝脱壳后的数据
-    nal_to_rbsp(prefix, reinterpret_cast<const uint8_t *>(naluStart), &nal_size, reinterpret_cast<uint8_t *>(cacheNalu.buf), &rbsp_size);
+    int rc = nal_to_rbsp(prefix, reinterpret_cast<const uint8_t *>(naluStart), &nal_size, reinterpret_cast<uint8_t *>(cacheNalu.buf), &rbsp_size);
+    if (rc < 0) {
+        cacheNalu.buf_size = 0;
+        return;
+    }
     cacheNalu.buf_size = static_cast<size_t>(rbsp_size);
    // BLOG(info) << "copyNaluToCache: splitIndex=" << splitIndex << ", naluLength=" << naluLength << ", rbsp_size=" << rbsp_size;
 }

@@ -205,6 +205,8 @@ int read_nal_unit(svac_stream_t *h, uint8_t *buf, int size) {
         default:
             nal->parsed        = NULL;
             nal->sizeof_parsed = 0;
+            bs_free(b);
+            free(rbsp_buf);
             return 0;
     }
 
