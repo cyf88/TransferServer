@@ -24,6 +24,7 @@ set(TRANSFER_SOURCES
     ${SOURCE_DIR}/RtpReceiver.cpp
     ${SOURCE_DIR}/SMCryptor.cpp
     ${SOURCE_DIR}/SignatureVerifier.cpp
+    ${SOURCE_DIR}/SvacPsDemuxer.cpp
     ${SOURCE_DIR}/svac.cpp
     ${SOURCE_DIR}/SVACDecoder.cpp
     ${SOURCE_DIR}/TransferServer.cpp

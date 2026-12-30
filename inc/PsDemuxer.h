@@ -4,12 +4,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <vector>
 
 struct ps_demuxer_t;
+class SvacPsDemuxer;
 
 /**
  * PS 流解析器封装（基于 media-server libmpeg 的 ps_demuxer）。
- * 从 PS 流中解复用出 ES 数据包。
+ * SVAC PS 走专用重组逻辑，其余编码继续走 libmpeg。
  */
 class PsDemuxer {
 public:
@@ -40,10 +43,24 @@ public:
     void reset();
 
 private:
+    enum class Mode {
+        Probe,
+        Svac,
+        Libmpeg,
+    };
+
     static int onPacket(void *param, int stream, int codecid, int flags, int64_t pts, int64_t dts,
                         const void *data, size_t bytes);
 
+    void switchToSvac();
+    void switchToLibmpeg();
+    bool feedLibmpeg(const uint8_t *data, size_t len);
+
     struct ps_demuxer_t *_demuxer = nullptr;
+    std::unique_ptr<SvacPsDemuxer> _svacDemuxer;
+    Mode _mode = Mode::Probe;
+    std::vector<uint8_t> _probeBuf;
+    size_t _nextProbeSize = 0;
     PacketCallback _cb;
 };
 
